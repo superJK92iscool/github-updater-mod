@@ -6,25 +6,19 @@ plugins {
 
 group = root_package
 
-// Read version directly from project properties provided by gradle.properties
-version = project.hasProperty('mod_version') ? project.property('mod_version') : (project.hasProperty('version') ? project.property('version') : '1.0.0')
+// Do NOT set "version = ..." here; Cleanroom Versioning v3 manages project.version.
 
 base {
     archivesName = mod_id
 }
+
+def cleanModVersion = project.hasProperty('mod_version') ? project.property('mod_version').toString() : '1.0.0'
 
 def accessTransformerNames = access_transformers.tokenize()
 def dependOnHei = depend_on_hei.toBoolean()
 def heiDependency = { dependOnHei ? it.requires('had-enough-items') : it.optional('had-enough-items') }
 
 conventions {
-    gitVersion {
-        enabled = false
-    }
-
-    if (project.hasProperty('mod_authors') && mod_authors) {
-        author = mod_authors
-    }
     if (project.hasProperty('mod_authors') && mod_authors) {
         author = mod_authors
     }
@@ -102,10 +96,15 @@ cleanroom {
 }
 
 jar {
+    // Explicitly lock the archive file name so the Git metadata suffix is excluded
+    archiveBaseName.set(mod_id)
+    archiveVersion.set(cleanModVersion)
+    archiveClassifier.set('')
+
     manifest {
         attributes(
             'Implementation-Title': project.name,
-            'Implementation-Version': project.version.toString()
+            'Implementation-Version': cleanModVersion
         )
         if (accessTransformerNames) {
             attributes 'FMLAT': accessTransformerNames.join(' ')
@@ -117,6 +116,13 @@ jar {
             }
         }
     }
+}
+
+// CleanroomGradle registers reobfJar to produce the final obfuscated jar
+tasks.matching { it.name in ['reobfJar', 'shadowJar'] }.configureEach {
+    archiveBaseName.set(mod_id)
+    archiveVersion.set(cleanModVersion)
+    archiveClassifier.set('')
 }
 
 tasks.withType(Checkstyle).configureEach {
