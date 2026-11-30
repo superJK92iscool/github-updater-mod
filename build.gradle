@@ -95,8 +95,8 @@ cleanroom {
     }
 }
 
-jar {
-    // Explicitly lock the archive file name so the Git metadata suffix is excluded
+// Configure all true Jar archive tasks (e.g., jar, sourcesJar, deobfJar, shadowJar)
+tasks.withType(Jar).configureEach {
     archiveBaseName.set(mod_id)
     archiveVersion.set(cleanModVersion)
     archiveClassifier.set('')
@@ -116,13 +116,6 @@ jar {
             }
         }
     }
-}
-
-// CleanroomGradle registers reobfJar to produce the final obfuscated jar
-tasks.matching { it.name in ['reobfJar', 'shadowJar'] }.configureEach {
-    archiveBaseName.set(mod_id)
-    archiveVersion.set(cleanModVersion)
-    archiveClassifier.set('')
 }
 
 tasks.withType(Checkstyle).configureEach {
