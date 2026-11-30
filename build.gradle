@@ -6,13 +6,9 @@ plugins {
 
 group = root_package
 
-// Do NOT set "version = ..." here; Cleanroom Versioning v3 manages project.version.
-
 base {
     archivesName = mod_id
 }
-
-def cleanModVersion = project.hasProperty('mod_version') ? project.property('mod_version').toString() : '1.0.0'
 
 def accessTransformerNames = access_transformers.tokenize()
 def dependOnHei = depend_on_hei.toBoolean()
@@ -95,16 +91,11 @@ cleanroom {
     }
 }
 
-// Configure all true Jar archive tasks (e.g., jar, sourcesJar, deobfJar, shadowJar)
-tasks.withType(Jar).configureEach {
-    archiveBaseName.set(mod_id)
-    archiveVersion.set(cleanModVersion)
-    archiveClassifier.set('')
-
+jar {
     manifest {
         attributes(
             'Implementation-Title': project.name,
-            'Implementation-Version': cleanModVersion
+            'Implementation-Version': project.version.toString()
         )
         if (accessTransformerNames) {
             attributes 'FMLAT': accessTransformerNames.join(' ')
