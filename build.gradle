@@ -18,6 +18,13 @@ def dependOnHei = depend_on_hei.toBoolean()
 def heiDependency = { dependOnHei ? it.requires('had-enough-items') : it.optional('had-enough-items') }
 
 conventions {
+    gitVersion {
+        enabled = false
+    }
+
+    if (project.hasProperty('mod_authors') && mod_authors) {
+        author = mod_authors
+    }
     if (project.hasProperty('mod_authors') && mod_authors) {
         author = mod_authors
     }
