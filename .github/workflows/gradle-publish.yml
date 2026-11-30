@@ -3,11 +3,11 @@ name: Build and Release
 on:
   push:
     tags:
-      - 'v*' # Triggers the workflow on any tag starting with v (e.g., v1.0.0)
+      - 'v*' # Triggers the workflow on any tag starting with v (e.g., v1.1.1)
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Tag/version name for this release (e.g., v1.0.1)'
+        description: 'Tag/version name for this release (e.g., v1.1.1)'
         required: false
         type: string
 
@@ -16,7 +16,7 @@ jobs:
     name: Build Artifacts and Create Release
     runs-on: ubuntu-latest
     permissions:
-      contents: write # Crucial permission required to create a release and upload assets
+      contents: write # Required permission to create a release and upload assets
 
     steps:
       # 1. Check out the source code with full history for Cleanroom versioning
@@ -33,6 +33,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
+      # 3. Locate the Gradle wrapper
       - name: Locate Gradle wrapper
         id: gradle
         env:
@@ -51,22 +52,14 @@ jobs:
           echo "::error::Gradle wrapper not found, and no unique wrapper within two directory levels."
           exit 1
 
+      # 4. Setup Gradle caching and environment
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
         with:
           validate-wrappers: true
           cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
-          cache-provider: ${{ inputs.cache-provider }}
-          build-scan-publish: ${{ inputs.build-scan-publish }}
-          build-scan-terms-of-use-url: ${{ inputs.build-scan-publish && 'https://gradle.com/help/legal-terms-of-use' || '' }}
-          build-scan-terms-of-use-agree: ${{ inputs.build-scan-publish && 'yes' || '' }}
 
-      # 4. Execute the Gradle Build
-      - name: Build with Gradle
-        working-directory: ${{ steps.gradle.outputs.dir }}
-        run: ./gradlew build
-
-      # 5. Determine unique release tag (especially for manual workflow_dispatch triggers)
+      # 5. Determine unique release tag
       - name: Determine Release Tag
         id: release_tag
         run: |
@@ -75,11 +68,57 @@ jobs:
           elif [ "${{ github.ref_type }}" = "tag" ]; then
             echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
           else
-            # Fallback for manual trigger without input tag: generates a unique run-based tag
             echo "tag=v-manual-${{ github.run_number }}-$(date +'%Y%m%d%H%M')" >> "$GITHUB_OUTPUT"
           fi
 
-      # 6. Generate GitHub Release
+      # 6. Ensure Git tree is clean so Cleanroom doesn't append .dirty
+      - name: Clean Git Workspace
+        run: |
+          git reset --hard HEAD
+          git clean -fdq
+
+      # 7. Execute the Gradle Build
+      - name: Build with Gradle
+        working-directory: ${{ steps.gradle.outputs.dir }}
+        run: ./gradlew build --no-daemon
+
+      # 8. Strip Cleanroom dynamic Git metadata from the generated jar name
+      - name: Sanitize Release Jar Name
+        working-directory: ${{ steps.gradle.outputs.dir }}
+        run: |
+          cd build/libs
+          # Locate the main built mod jar (ignoring source/dev jars if present)
+          JAR_FILE=$(ls *.jar | grep -v -- '-sources' | grep -v -- '-dev' | head -n 1)
+
+          if [ -z "$JAR_FILE" ]; then
+            echo "::error::No jar file found in build/libs"
+            exit 1
+          fi
+
+          echo "Original jar: $JAR_FILE"
+
+          # Use provided release tag or extract semantic version from the base filename
+          TAG="${{ steps.release_tag.outputs.tag }}"
+          if [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)? ]]; then
+            CLEAN_VERSION="${TAG#v}"
+          else
+            # Extract numbers like 1.1.1 from 'githubupdater-1.1.1-main.8...'
+            CLEAN_VERSION=$(echo "$JAR_FILE" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+          fi
+
+          # Extract the base mod identifier (everything before the first version number)
+          MOD_PREFIX=$(echo "$JAR_FILE" | sed -E 's/-[0-9].*//')
+
+          NEW_JAR_NAME="${MOD_PREFIX}-${CLEAN_VERSION}.jar"
+          
+          if [ "$JAR_FILE" != "$NEW_JAR_NAME" ]; then
+            echo "Renaming $JAR_FILE -> $NEW_JAR_NAME"
+            mv "$JAR_FILE" "$NEW_JAR_NAME"
+          else
+            echo "Jar name is already clean: $JAR_FILE"
+          fi
+
+      # 9. Create a distinct GitHub Release and upload the clean jar
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -89,6 +128,5 @@ jobs:
           prerelease: false
           generate_release_notes: true
           make_latest: "legacy"
-          fail_on_unmatched_files: true
           files: |
-            build/libs/*.jar
+            ${{ steps.gradle.outputs.dir }}/build/libs/*.jar
