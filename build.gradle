@@ -6,8 +6,8 @@ plugins {
 
 group = root_package
 
-// Read version directly from gradle.properties
-version = findProperty('mod_version') ?: findProperty('version') ?: '1.0.0'
+// Read version directly from project properties provided by gradle.properties
+version = project.hasProperty('mod_version') ? project.property('mod_version') : (project.hasProperty('version') ? project.property('version') : '1.0.0')
 
 base {
     archivesName = mod_id
@@ -18,17 +18,17 @@ def dependOnHei = depend_on_hei.toBoolean()
 def heiDependency = { dependOnHei ? it.requires('had-enough-items') : it.optional('had-enough-items') }
 
 conventions {
-    if (mod_authors) {
+    if (project.hasProperty('mod_authors') && mod_authors) {
         author = mod_authors
     }
     mods {
-        if (curseforge_project_id) {
+        if (project.hasProperty('curseforge_project_id') && curseforge_project_id) {
             curseforge {
                 projectId = curseforge_project_id
                 heiDependency(it)
             }
         }
-        if (modrinth_project_id) {
+        if (project.hasProperty('modrinth_project_id') && modrinth_project_id) {
             modrinth {
                 projectId = modrinth_project_id
                 heiDependency(it)
@@ -98,267 +98,26 @@ jar {
     manifest {
         attributes(
             'Implementation-Title': project.name,
-            'Implementation-Version': project.version
+            'Implementation-Version': project.version.toString()
         )
         if (accessTransformerNames) {
             attributes 'FMLAT': accessTransformerNames.join(' ')
         }
-        if (coremod_plugin_class) {
+        if (project.hasProperty('coremod_plugin_class') && coremod_plugin_class) {
             attributes 'FMLCorePlugin': coremod_plugin_class
-            if (coremod_includes_mod.toBoolean()) {
-                attributes 'FMLCorePluginContainsFMLMod': true, 'ForceLoadAsMod': true
+            if (project.hasProperty('coremod_includes_mod') && coremod_includes_mod.toBoolean()) {
+                attributes 'FMLCorePluginContainsFMLMod': 'true', 'ForceLoadAsMod': 'true'
             }
         }
     }
 }
 
 tasks.withType(Checkstyle).configureEach {
-    enabled = enable_checkstyle.toBoolean()
+    enabled = project.hasProperty('enable_checkstyle') ? enable_checkstyle.toBoolean() : false
 }
 
 tasks.matching { it.name in ['clearSkiesCheck', 'formatJavaCheck'] }.configureEach {
-    enabled = enable_formatting.toBoolean()
-}
-
-tasks.withType(JavaExec).configureEach {
-    systemProperty 'foundation.loadsall', 'true'
-}plugins {
-    id 'java'
-    id 'com.cleanroommc.cleanroomgradle'
-    id 'com.cleanroommc.conventions' version '1.4.0'
-}
-
-group = root_package
-
-// Read version directly from gradle.properties
-version = findProperty('mod_version') ?: findProperty('version') ?: '1.0.0'
-
-base {
-    archivesName = mod_id
-}
-
-def accessTransformerNames = access_transformers.tokenize()
-def dependOnHei = depend_on_hei.toBoolean()
-def heiDependency = { dependOnHei ? it.requires('had-enough-items') : it.optional('had-enough-items') }
-
-conventions {
-    if (mod_authors) {
-        author = mod_authors
-    }
-    mods {
-        if (curseforge_project_id) {
-            curseforge {
-                projectId = curseforge_project_id
-                heiDependency(it)
-            }
-        }
-        if (modrinth_project_id) {
-            modrinth {
-                projectId = modrinth_project_id
-                heiDependency(it)
-            }
-        }
-    }
-}
-
-repositories {
-    exclusiveContent {
-        forRepository {
-            maven {
-                name 'CurseMaven'
-                url 'https://curse.cleanroommc.com'
-            }
-        }
-        filter {
-            includeGroup 'curse.maven'
-        }
-    }
-    exclusiveContent {
-        forRepository {
-            maven {
-                name 'CleanroomMC'
-                url 'https://maven.cleanroommc.com'
-            }
-        }
-        filter {
-            includeGroup 'com.cleanroommc'
-            includeGroup 'mezz'
-        }
-    }
-    maven {
-        name 'MinecraftLibraries'
-        url 'https://libraries.minecraft.net'
-    }
-}
-
-dependencies {
-    implementation cleanroom.userdev(cleanroom_version) {
-        accessTransformers.from(accessTransformerNames.collect { "src/main/resources/META-INF/$it" })
-    }
-    if (dependOnHei) {
-        implementation 'mezz:jei:4.36.1:dev'
-    } else {
-        runtimeOnly 'mezz:jei:4.36.1:dev'
-    }
-}
-
-cleanroom {
-    runs {
-        client {
-            configure {
-                username = minecraft_username
-                jvmArgs extra_jvm_args.tokenize()
-            }
-        }
-        server {
-            configure {
-                jvmArgs extra_jvm_args.tokenize()
-            }
-        }
-    }
-}
-
-jar {
-    manifest {
-        attributes(
-            'Implementation-Title': project.name,
-            'Implementation-Version': project.version
-        )
-        if (accessTransformerNames) {
-            attributes 'FMLAT': accessTransformerNames.join(' ')
-        }
-        if (coremod_plugin_class) {
-            attributes 'FMLCorePlugin': coremod_plugin_class
-            if (coremod_includes_mod.toBoolean()) {
-                attributes 'FMLCorePluginContainsFMLMod': true, 'ForceLoadAsMod': true
-            }
-        }
-    }
-}
-
-tasks.withType(Checkstyle).configureEach {
-    enabled = enable_checkstyle.toBoolean()
-}
-
-tasks.matching { it.name in ['clearSkiesCheck', 'formatJavaCheck'] }.configureEach {
-    enabled = enable_formatting.toBoolean()
-}
-
-tasks.withType(JavaExec).configureEach {
-    systemProperty 'foundation.loadsall', 'true'
-}plugins {
-    id 'java'
-    id 'com.cleanroommc.cleanroomgradle'
-    id 'com.cleanroommc.conventions' version '1.4.0'
-}
-
-group = root_package
-
-base {
-    archivesName = mod_id
-}
-
-def accessTransformerNames = access_transformers.tokenize()
-def dependOnHei = depend_on_hei.toBoolean()
-def heiDependency = { dependOnHei ? it.requires('had-enough-items') : it.optional('had-enough-items') }
-
-conventions {
-    if (mod_authors) {
-        author = mod_authors
-    }
-    mods {
-        if (curseforge_project_id) {
-            curseforge {
-                projectId = curseforge_project_id
-                heiDependency(it)
-            }
-        }
-        if (modrinth_project_id) {
-            modrinth {
-                projectId = modrinth_project_id
-                heiDependency(it)
-            }
-        }
-    }
-}
-
-repositories {
-    exclusiveContent {
-        forRepository {
-            maven {
-                name 'CurseMaven'
-                url 'https://curse.cleanroommc.com'
-            }
-        }
-        filter {
-            includeGroup 'curse.maven'
-        }
-    }
-    exclusiveContent {
-        forRepository {
-            maven {
-                name 'CleanroomMC'
-                url 'https://maven.cleanroommc.com'
-            }
-        }
-        filter {
-            includeGroup 'com.cleanroommc'
-            includeGroup 'mezz'
-        }
-    }
-    maven {
-        name 'MinecraftLibraries'
-        url 'https://libraries.minecraft.net'
-    }
-}
-
-dependencies {
-    implementation cleanroom.userdev(cleanroom_version) {
-        accessTransformers.from(accessTransformerNames.collect { "src/main/resources/META-INF/$it" })
-    }
-    if (dependOnHei) {
-        implementation 'mezz:jei:4.36.1:dev'
-    } else {
-        runtimeOnly 'mezz:jei:4.36.1:dev'
-    }
-}
-
-cleanroom {
-    runs {
-        client {
-            configure {
-                username = minecraft_username
-                jvmArgs extra_jvm_args.tokenize()
-            }
-        }
-        server {
-            configure {
-                jvmArgs extra_jvm_args.tokenize()
-            }
-        }
-    }
-}
-
-jar {
-    manifest {
-        if (accessTransformerNames) {
-            attributes 'FMLAT': accessTransformerNames.join(' ')
-        }
-        if (coremod_plugin_class) {
-            attributes 'FMLCorePlugin': coremod_plugin_class
-            if (coremod_includes_mod.toBoolean()) {
-                attributes 'FMLCorePluginContainsFMLMod': true, 'ForceLoadAsMod': true
-            }
-        }
-    }
-}
-
-tasks.withType(Checkstyle).configureEach {
-    enabled = enable_checkstyle.toBoolean()
-}
-
-tasks.matching { it.name in ['clearSkiesCheck', 'formatJavaCheck'] }.configureEach {
-    enabled = enable_formatting.toBoolean()
+    enabled = project.hasProperty('enable_formatting') ? enable_formatting.toBoolean() : false
 }
 
 tasks.withType(JavaExec).configureEach {
