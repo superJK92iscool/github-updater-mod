@@ -16,11 +16,15 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
     private static final Logger LOGGER = LogManager.getLogger("GitHubUpdater");
 
     private static final String[][] GITHUB_MODS = {
-        {"TIABS-1.12.2.jar", "TIABS-1.12.2.jar"},
+        {"ExCompressum_1.12.2-3.0.0.jar", "ExCompressum_1.12.2-3.0.0.jar"},
+        {"JEIFishingLoot-1.0.0.jar", "JEIFishingLoot-1.0.0.jar"},
+        {"Sync-1.12.2-cleanroom.jar", "Sync-1.12.2-cleanroom.jar"},
         {"TinkerSkyblock-1.12.2.jar", "TinkerSkyblock-1.12.2.jar"},
         {"extrautils2-1.12.2.jar", "extrautils2-1.12.2.jar"},
         {"packcompanion.jar", "packcompanion.jar"},
-        {"pebbledrop.jar", "pebbledrop.jar"}
+        {"pebbledrop.jar", "pebbledrop.jar"},
+        {"skyspawnfix.jar"}
+		
     };
 
     private static final String REPO_BASE_URL = "https://raw.githubusercontent.com/superJK92iscool/mc-mods/main/";
