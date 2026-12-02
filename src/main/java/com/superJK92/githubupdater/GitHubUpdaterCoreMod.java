@@ -52,7 +52,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
             LOGGER.info("[GitHubUpdater] Repo base URL : {}", REPO_BASE_URL);
             LOGGER.info("[GitHubUpdater] Working dir    : {}", new File(".").getAbsolutePath());
             LOGGER.info("[GitHubUpdater] {} mod entr{} configured.",
-                    GITHUB_MODS.length, GITHUB_MODS.length == 1 ? "y" : "ies");
+                GITHUB_MODS.length, GITHUB_MODS.length == 1 ? "y" : "ies");
 
             int updated = 0, failed = 0, skipped = 0;
             for (int i = 0; i < GITHUB_MODS.length; i++) {
@@ -61,7 +61,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
                 // ---- validate the row before touching entry[1] ----
                 if (entry == null || entry.length == 0) {
                     LOGGER.error("[GitHubUpdater] Entry #{} is empty - skipping. "
-                            + "Each row needs {{\"remoteName.jar\", \"localName.jar\"}}.", i);
+                        + "Each row needs {{\"remoteName.jar\", \"localName.jar\"}}.", i);
                     skipped++;
                     continue;
                 }
@@ -80,11 +80,11 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
                     LOGGER.warn("[GitHubUpdater] Entry #{} ('{}') has no local name - "
                             + "defaulting local to the remote filename. "
                             + "Add a second element to silence this: {{\"{}\", \"{}\"}}.",
-                            i, remote, remote, remote);
+                        i, remote, remote, remote);
                 }
                 if (entry.length > 2) {
                     LOGGER.warn("[GitHubUpdater] Entry #{} ('{}') has {} elements; "
-                            + "only the first two are used.", i, remote, entry.length);
+                        + "only the first two are used.", i, remote, entry.length);
                 }
 
                 if (downloadMod(remote, local)) {
@@ -95,11 +95,11 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
             }
 
             LOGGER.info("[GitHubUpdater] Finished: {} updated, {} failed, {} skipped (of {} configured).",
-                    updated, failed, skipped, GITHUB_MODS.length);
+                updated, failed, skipped, GITHUB_MODS.length);
             LOGGER.info("=======================================================");
         } catch (Throwable t) {
             LOGGER.error("[GitHubUpdater] Unexpected error during update check - "
-                    + "continuing load without updating.", t);
+                + "continuing load without updating.", t);
         }
     }
 
@@ -145,7 +145,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
 
             if (code != HttpURLConnection.HTTP_OK) {
                 LOGGER.error("[GitHubUpdater] FAILED '{}' - server returned HTTP {}. "
-                        + "Check that the file exists at {}", remoteFileName, code, fileUrl);
+                    + "Check that the file exists at {}", remoteFileName, code, fileUrl);
                 return false;
             }
 
@@ -156,13 +156,13 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
 
             long ms = System.currentTimeMillis() - start;
             LOGGER.info("[GitHubUpdater] OK     '{}' -> {} ({} bytes in {} ms)",
-                    remoteFileName, targetFile.getPath(), bytes, ms);
+                remoteFileName, targetFile.getPath(), bytes, ms);
             return true;
         } catch (Exception e) {
             // Log the full stack trace (not just getMessage) so timeouts, DNS,
             // SSL, and IO errors are all distinguishable in the log.
             LOGGER.error("[GitHubUpdater] FAILED '{}' -> {}: {}",
-                    remoteFileName, targetFile.getPath(), e.toString(), e);
+                remoteFileName, targetFile.getPath(), e.toString(), e);
             return false;
         } finally {
             if (conn != null) {
