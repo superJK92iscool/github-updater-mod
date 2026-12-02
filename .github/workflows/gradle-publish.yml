@@ -3,6 +3,166 @@ name: Build and Release
 on:
   push:
     tags:
+      - 'v*'     # tags starting with v, e.g. v1.1.1
+      - '[0-9]*' # bare version tags, e.g. 1.2.0  <-- what you've been pushing
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Tag/version name for this release (e.g., v1.1.1)'
+        required: false
+        type: string
+
+jobs:
+  release:
+    name: Build Artifacts and Create Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Required permission to create a release and upload assets
+
+    steps:
+      # 1. Check out the source code with full history for Cleanroom versioning
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # 2. Setup Java Environment.
+      # NOTE: Cleanroom for 1.12.2 targets Java 21. If the build step fails on
+      # JDK 25, change java-version to '21'.
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      # 3. Locate the Gradle wrapper (within two directory levels)
+      - name: Locate Gradle wrapper
+        id: gradle
+        run: |
+          set -euo pipefail
+          mapfile -t wrappers < <(find . -maxdepth 2 -type f -name gradlew ! -path './.git/*' | sort)
+          if [ "${#wrappers[@]}" -eq 1 ]; then
+            echo "dir=$(dirname "${wrappers[0]}")" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::error::Gradle wrapper not found, and no unique wrapper within two directory levels."
+          exit 1
+
+      # 4. Setup Gradle caching and environment
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          validate-wrappers: true
+          cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      # 5. Determine the release tag and normalize it to a leading 'v'
+      - name: Determine Release Tag
+        id: release_tag
+        run: |
+          set -euo pipefail
+          # Pick the raw version/tag from whichever trigger fired.
+          if [ -n "${{ inputs.tag_name }}" ]; then
+            RAW="${{ inputs.tag_name }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            RAW="${{ github.ref_name }}"
+          else
+            RAW="v-manual-${{ github.run_number }}-$(date +'%Y%m%d%H%M')"
+          fi
+
+          # Auto-prepend 'v' ONLY for version-like tags that start with a digit
+          # (e.g. 1.2.2 -> v1.2.2). Anything already starting with 'v', and the
+          # v-manual-... fallback, is left untouched.
+          if [[ "$RAW" =~ ^[0-9] ]]; then
+            TAG="v$RAW"
+          else
+            TAG="$RAW"
+          fi
+
+          echo "raw=$RAW" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: '$RAW' -> '$TAG'"
+
+      # 6. Ensure Git tree is clean so Cleanroom doesn't append .dirty
+      - name: Clean Git Workspace
+        run: |
+          git reset --hard HEAD
+          git clean -fdq
+
+      # 7. Execute the Gradle Build
+      - name: Build with Gradle
+        working-directory: ${{ steps.gradle.outputs.dir }}
+        run: ./gradlew build --no-daemon
+
+      # 8. Strip Cleanroom dynamic Git metadata from the generated jar name
+      - name: Sanitize Release Jar Name
+        working-directory: ${{ steps.gradle.outputs.dir }}
+        run: |
+          cd build/libs
+          # Locate the main built mod jar (ignoring source/dev jars if present)
+          JAR_FILE=$(ls *.jar | grep -v -- '-sources' | grep -v -- '-dev' | head -n 1)
+
+          if [ -z "$JAR_FILE" ]; then
+            echo "::error::No jar file found in build/libs"
+            exit 1
+          fi
+
+          echo "Original jar: $JAR_FILE"
+
+          # Use provided release tag or extract semantic version from the base filename
+          TAG="${{ steps.release_tag.outputs.tag }}"
+          if [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)? ]]; then
+            CLEAN_VERSION="${TAG#v}"
+          else
+            # Extract numbers like 1.1.1 from 'githubupdater-1.1.1-main.8...'
+            CLEAN_VERSION=$(echo "$JAR_FILE" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+          fi
+
+          # Extract the base mod identifier (everything before the first version number)
+          MOD_PREFIX=$(echo "$JAR_FILE" | sed -E 's/-[0-9].*//')
+
+          NEW_JAR_NAME="${MOD_PREFIX}-${CLEAN_VERSION}.jar"
+
+          if [ "$JAR_FILE" != "$NEW_JAR_NAME" ]; then
+            echo "Renaming $JAR_FILE -> $NEW_JAR_NAME"
+            mv "$JAR_FILE" "$NEW_JAR_NAME"
+          else
+            echo "Jar name is already clean: $JAR_FILE"
+          fi
+
+      # 9. Create a published GitHub Release and upload the clean jar.
+      # draft:false + prerelease:false means this appears as a real, published
+      # release on the Releases page (not just a tag). fail_on_unmatched_files
+      # makes the step fail loudly if no jar was produced, instead of publishing
+      # an empty release.
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          name: Release ${{ steps.release_tag.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          make_latest: "true"
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.gradle.outputs.dir }}/build/libs/*.jar
+
+      # 10. If a BARE tag push triggered this (e.g. you pushed '1.2.2'), the
+      # release above was made on the normalized 'v1.2.2' tag, leaving the bare
+      # '1.2.2' tag orphaned. Delete it so only the v-prefixed tag remains.
+      # Runs only when the pushed tag differs from the normalized release tag.
+      - name: Remove duplicate un-prefixed tag
+        if: ${{ github.ref_type == 'tag' && github.ref_name != steps.release_tag.outputs.tag }}
+        run: |
+          echo "Deleting orphaned tag '${{ github.ref_name }}' (release uses '${{ steps.release_tag.outputs.tag }}')"
+          git push origin ":refs/tags/${{ github.ref_name }}"name: Build and Release
+
+on:
+  push:
+    tags:
       - 'v*' # Triggers the workflow on any tag starting with v (e.g., v1.1.1)
   workflow_dispatch:
     inputs:
