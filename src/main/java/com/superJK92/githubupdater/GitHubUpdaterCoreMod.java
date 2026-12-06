@@ -30,8 +30,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
         {"extrautils2-1.12.2.jar", "extrautils2-1.12.2.jar"},
         {"packcompanion.jar", "packcompanion.jar"},
         {"pebbledrop.jar", "pebbledrop.jar"},
-        {"skyspawnfix.jar", "skyspawnfix.jar"},
-        {"TIABS-1.12.2.jar", "TIABS-1.12.2.jar"}
+        {"skyspawnfix.jar", "skyspawnfix.jar"}
     };
 
     private static final String REPO_BASE_URL = "https://raw.githubusercontent.com/superJK92iscool/mc-mods/main/";
@@ -251,14 +250,39 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
                 return;
             }
 
-            String message = changedCount + " custom mod(s) were downloaded or updated.\n"
+            final String message = changedCount + " custom mod(s) were downloaded or updated.\n"
                 + "They will only load after the game restarts.\n\nRestart now?";
-            int choice = javax.swing.JOptionPane.showConfirmDialog(
-                null, message, "GitHub Updater - Updates Available",
-                javax.swing.JOptionPane.YES_NO_OPTION,
-                javax.swing.JOptionPane.QUESTION_MESSAGE);
+            final int[] choice = { javax.swing.JOptionPane.NO_OPTION };
 
-            if (choice == javax.swing.JOptionPane.YES_OPTION) {
+            // Show the dialog ON the Swing event thread (showing it directly on the
+            // LaunchWrapper 'main' thread this early tends to hang / not paint), and
+            // parent it to a tiny always-on-top frame so it comes up in FRONT of the
+            // splash screen instead of hiding behind it and looking like a freeze.
+            Runnable ask = () -> {
+                javax.swing.JFrame anchor = new javax.swing.JFrame();
+                try {
+                    anchor.setAlwaysOnTop(true);
+                    anchor.setUndecorated(true);
+                    anchor.setLocationRelativeTo(null);
+                    anchor.setVisible(true);
+                    anchor.toFront();
+                    anchor.requestFocus();
+                    choice[0] = javax.swing.JOptionPane.showConfirmDialog(
+                        anchor, message, "GitHub Updater - Updates Available",
+                        javax.swing.JOptionPane.YES_NO_OPTION,
+                        javax.swing.JOptionPane.QUESTION_MESSAGE);
+                } finally {
+                    anchor.dispose();
+                }
+            };
+
+            if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+                ask.run();
+            } else {
+                javax.swing.SwingUtilities.invokeAndWait(ask);
+            }
+
+            if (choice[0] == javax.swing.JOptionPane.YES_OPTION) {
                 restart(marker);
             } else {
                 LOGGER.warn("[GitHubUpdater] User declined restart; "
