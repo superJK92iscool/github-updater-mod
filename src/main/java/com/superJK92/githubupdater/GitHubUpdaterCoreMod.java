@@ -11,12 +11,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.lang.management.ManagementFactory;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 @IFMLLoadingPlugin.SortingIndex(value = -1000)
 public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
@@ -271,42 +271,138 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
     }
 
     /**
-     * Relaunches the exact same Java process this instance was started with, then
-     * exits so the new process takes over with the updated mods present.
+     * Relaunches the game by rebuilding this JVM's own launch command, starting it,
+     * and WAITING for it - the same approach Cleanroom Relauncher uses. Because this
+     * process stays alive (blocked on the child) and shares its console, the launcher
+     * keeps tracking a live process and never sees an untracked orphan. When the new
+     * game closes, this wrapper exits with the same code.
      *
-     * NOTE: this re-execs the current JVM command. The new game instance runs
-     * independently of whatever launcher started this one, so a launcher may show
-     * the instance as "stopped" even though the game is running. If that matters,
-     * set OFFER_RESTART_ON_CHANGE to false and tell players to relaunch manually.
+     * (My earlier attempt used ProcessHandle.arguments(), which is empty on many
+     * JVMs - it relaunched java with no classpath/main class, so nothing happened.)
      */
     private static void restart(File marker) {
         try {
+            List<String> command = buildRelaunchCommand();
+            if (command == null) {
+                LOGGER.warn("[GitHubUpdater] Could not rebuild the launch command; asking for a manual restart.");
+                manualRestartNotice(marker);
+                return;
+            }
+
             // Mark so the relaunched instance won't prompt/restart again.
             try { marker.createNewFile(); } catch (IOException ignored) { }
 
-            ProcessHandle.Info info = ProcessHandle.current().info();
-            Optional<String> command = info.command();
-            Optional<String[]> arguments = info.arguments();
-
-            if (command.isPresent()) {
-                List<String> cmd = new ArrayList<>();
-                cmd.add(command.get());
-                arguments.ifPresent(a -> cmd.addAll(Arrays.asList(a)));
-                LOGGER.info("[GitHubUpdater] Relaunching game: {}", cmd);
-                new ProcessBuilder(cmd)
-                    .inheritIO()
-                    .directory(new File(System.getProperty("user.dir")))
-                    .start();
-                LOGGER.info("[GitHubUpdater] Relaunched. Exiting this instance.");
-                System.exit(0);
-            } else {
-                // Couldn't read the command line - fall back to a manual notice.
-                LOGGER.warn("[GitHubUpdater] Could not determine the launch command; asking for a manual restart.");
-                manualRestartNotice(marker);
+            LOGGER.info("[GitHubUpdater] Relaunching game ({} args):", command.size());
+            boolean redactNext = false;
+            for (String arg : command) {
+                if (redactNext) {
+                    LOGGER.info("[GitHubUpdater]   [REDACTED]");
+                    redactNext = false;
+                } else {
+                    LOGGER.info("[GitHubUpdater]   {}", arg);
+                    redactNext = "--accessToken".equals(arg);
+                }
             }
+
+            Process child = new ProcessBuilder(command)
+                .inheritIO()   // share this console so the launcher keeps reading output
+                .start();
+
+            // Stay alive and wait, exactly like Cleanroom Relauncher, so the launcher
+            // still sees a running process. Exit with the game's own exit code.
+            int code = child.waitFor();
+            LOGGER.info("[GitHubUpdater] Relaunched game exited with code {}; exiting wrapper.", code);
+            System.exit(code);
         } catch (Throwable t) {
             LOGGER.error("[GitHubUpdater] Automatic restart failed; asking for a manual restart.", t);
             manualRestartNotice(marker);
+        }
+    }
+
+    /**
+     * Rebuilds the command that started THIS JVM, the way Cleanroom Relauncher does:
+     * java binary + this process's JVM args + classpath + main class + game args.
+     * Returns null if the essentials can't be read.
+     */
+    private static List<String> buildRelaunchCommand() {
+        String javaHome = System.getProperty("java.home");
+        String classpath = System.getProperty("java.class.path", "");
+        String sunCommand = System.getProperty("sun.java.command", "");
+        if (javaHome == null || classpath.isEmpty() || sunCommand.isEmpty()) {
+            LOGGER.warn("[GitHubUpdater] Missing java.home/java.class.path/sun.java.command; cannot rebuild command.");
+            return null;
+        }
+
+        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        String javaBin = javaHome + File.separator + "bin" + File.separator + (windows ? "java.exe" : "java");
+
+        List<String> command = new ArrayList<>();
+        command.add(javaBin);
+
+        // JVM args this process was started with (-Xmx, -XX:..., -D..., etc.).
+        command.addAll(ManagementFactory.getRuntimeMXBean().getInputArguments());
+
+        command.add("-cp");
+        command.add(classpath);
+
+        // Main class = first token of sun.java.command (a class name, never has spaces).
+        String mainClass = sunCommand.split("\\s+", 2)[0];
+        command.add(mainClass);
+
+        // Game args: prefer LaunchWrapper's parsed arg map (space-safe - the game dir
+        // path can contain spaces), else fall back to splitting sun.java.command.
+        List<String> gameArgs = gameArgsFromBlackboard();
+        if (gameArgs != null && !gameArgs.isEmpty()) {
+            command.addAll(gameArgs);
+        } else {
+            String rest = sunCommand.length() > mainClass.length()
+                ? sunCommand.substring(mainClass.length()).trim() : "";
+            if (!rest.isEmpty()) {
+                LOGGER.warn("[GitHubUpdater] LaunchWrapper arg map unavailable; splitting sun.java.command "
+                    + "(paths containing spaces may be mangled).");
+                command.addAll(Arrays.asList(rest.split("\\s+")));
+            }
+        }
+
+        // Ensure the FML tweaker is present so Forge/Cleanroom boots normally; the
+        // other tweakers cascade from the mods themselves, as on a normal launch.
+        if (!command.contains("--tweakClass")) {
+            command.add("--tweakClass");
+            command.add("net.minecraftforge.fml.common.launcher.FMLTweaker");
+        }
+        return command;
+    }
+
+    /**
+     * Reads the game launch arguments from LaunchWrapper's blackboard via reflection,
+     * so values containing spaces (like the game directory) stay intact. Returns null
+     * if the blackboard isn't available.
+     */
+    @SuppressWarnings("unchecked")
+    private static List<String> gameArgsFromBlackboard() {
+        try {
+            Class<?> launchClass = Class.forName("net.minecraft.launchwrapper.Launch");
+            Map<String, Object> blackboard =
+                (Map<String, Object>) launchClass.getField("blackboard").get(null);
+            if (blackboard == null) {
+                return null;
+            }
+            Object raw = blackboard.get("launchArgs");
+            if (!(raw instanceof Map)) {
+                return null;
+            }
+            Map<String, String> launchArgs = (Map<String, String>) raw;
+            List<String> args = new ArrayList<>();
+            for (Map.Entry<String, String> e : launchArgs.entrySet()) {
+                args.add(e.getKey());
+                if (e.getValue() != null) {
+                    args.add(e.getValue());
+                }
+            }
+            return args.isEmpty() ? null : args;
+        } catch (Throwable t) {
+            LOGGER.debug("[GitHubUpdater] LaunchWrapper blackboard not available: {}", t.toString());
+            return null;
         }
     }
 
