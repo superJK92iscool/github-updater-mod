@@ -94,41 +94,60 @@ jobs:
         working-directory: ${{ steps.gradle.outputs.dir }}
         run: ./gradlew build --no-daemon
 
-      # 8. Strip Cleanroom dynamic Git metadata from the generated jar name
+      # 8. Pick the REAL mod jar and strip Cleanroom's dynamic Git version
+      #    from its filename.
       - name: Sanitize Release Jar Name
+        id: jar
         working-directory: ${{ steps.gradle.outputs.dir }}
         run: |
+          set -euo pipefail
           cd build/libs
-          # Locate the main built mod jar (ignoring source/dev jars if present)
-          JAR_FILE=$(ls *.jar | grep -v -- '-sources' | grep -v -- '-dev' | head -n 1)
+          echo "All jars produced:"
+          ls -l *.jar
 
-          if [ -z "$JAR_FILE" ]; then
-            echo "::error::No jar file found in build/libs"
+          # Exclude ALL classifier jars. The '-javadoc' jar is the megabyte-sized
+          # HTML docs bundle (no .class files) and must never be published as the
+          # mod; '-sources' and '-dev' likewise. This was the bug: the old filter
+          # missed '-javadoc', and it sorts first alphabetically, so it was the
+          # one being shipped.
+          mapfile -t jars < <(ls -1 *.jar | grep -v -E -- '-(sources|javadoc|dev)\.jar$' || true)
+
+          if [ "${#jars[@]}" -eq 0 ]; then
+            echo "::error::No mod jar found after excluding sources/javadoc/dev jars."
             exit 1
           fi
+          if [ "${#jars[@]}" -gt 1 ]; then
+            echo "::error::Expected exactly one mod jar, found: ${jars[*]}"
+            exit 1
+          fi
+          JAR_FILE="${jars[0]}"
+          echo "Selected mod jar: $JAR_FILE"
 
-          echo "Original jar: $JAR_FILE"
-
-          # Use provided release tag or extract semantic version from the base filename
+          # Use the release tag's version, else pull it from the filename.
           TAG="${{ steps.release_tag.outputs.tag }}"
           if [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)? ]]; then
             CLEAN_VERSION="${TAG#v}"
           else
-            # Extract numbers like 1.1.1 from 'githubupdater-1.1.1-main.8...'
             CLEAN_VERSION=$(echo "$JAR_FILE" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
           fi
 
-          # Extract the base mod identifier (everything before the first version number)
           MOD_PREFIX=$(echo "$JAR_FILE" | sed -E 's/-[0-9].*//')
-
           NEW_JAR_NAME="${MOD_PREFIX}-${CLEAN_VERSION}.jar"
 
           if [ "$JAR_FILE" != "$NEW_JAR_NAME" ]; then
             echo "Renaming $JAR_FILE -> $NEW_JAR_NAME"
-            mv "$JAR_FILE" "$NEW_JAR_NAME"
-          else
-            echo "Jar name is already clean: $JAR_FILE"
+            mv -f "$JAR_FILE" "$NEW_JAR_NAME"
           fi
+
+          # Guard: the mod jar MUST contain compiled classes. If it doesn't, we
+          # grabbed the wrong artifact (e.g. javadoc) - fail instead of shipping it.
+          if ! unzip -l "$NEW_JAR_NAME" | grep -q '\.class$'; then
+            echo "::error::$NEW_JAR_NAME contains no .class files - wrong artifact. Aborting."
+            exit 1
+          fi
+          echo "Verified $NEW_JAR_NAME contains compiled classes."
+
+          echo "file=$PWD/$NEW_JAR_NAME" >> "$GITHUB_OUTPUT"
 
       # 9. Create a published GitHub Release and upload the clean jar.
       # draft:false + prerelease:false means this appears as a real, published
@@ -147,8 +166,9 @@ jobs:
           generate_release_notes: true
           make_latest: "true"
           fail_on_unmatched_files: true
-          files: |
-            ${{ steps.gradle.outputs.dir }}/build/libs/*.jar
+          # Publish ONLY the verified mod jar from step 8 - not every jar in
+          # build/libs (which would also attach the sources and javadoc jars).
+          files: ${{ steps.jar.outputs.file }}
 
       # 10. If a BARE tag push triggered this (e.g. you pushed '1.2.2'), the
       # release above was made on the normalized 'v1.2.2' tag, leaving the bare
