@@ -105,12 +105,15 @@ jobs:
           echo "All jars produced:"
           ls -l *.jar
 
-          # Exclude ALL classifier jars. The '-javadoc' jar is the megabyte-sized
-          # HTML docs bundle (no .class files) and must never be published as the
-          # mod; '-sources' and '-dev' likewise. This was the bug: the old filter
-          # missed '-javadoc', and it sorts first alphabetically, so it was the
-          # one being shipped.
-          mapfile -t jars < <(ls -1 *.jar | grep -v -E -- '-(sources|javadoc|dev)\.jar$' || true)
+          # Keep ONLY the reobfuscated production jar (the one with no classifier
+          # suffix). Exclude every classifier jar:
+          #   -javadoc : megabyte-sized HTML docs, no .class files (the first bug)
+          #   -sources : source code, not runnable
+          #   -mcp     : the DEV build (deobfuscated / MCP names) - not for players
+          #   -dev     : other dev variants
+          # The plain '<name>-<version>.jar' is the reobfuscated jar that belongs
+          # in a mods folder.
+          mapfile -t jars < <(ls -1 *.jar | grep -v -E -- '-(sources|javadoc|dev|mcp)\.jar$' || true)
 
           if [ "${#jars[@]}" -eq 0 ]; then
             echo "::error::No mod jar found after excluding sources/javadoc/dev jars."
