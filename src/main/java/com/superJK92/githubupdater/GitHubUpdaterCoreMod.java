@@ -65,7 +65,8 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
         {"packcompanion.jar", "packcompanion.jar"},
         {"pebbledrop.jar", "pebbledrop.jar"},
         {"skyspawnfix.jar", "skyspawnfix.jar"},
-        {"TIABS-1.12.2.jar", "TIABS-1.12.2.jar"}
+        {"TIABS-1.12.2.jar", "TIABS-1.12.2.jar"},
+        {"ae2-uel-1.12.2.jar", "ae2-uel-1.12.2.jar"}
     };
 
     private static final String REPO_BASE_URL = "https://raw.githubusercontent.com/superJK92iscool/mc-mods/main/";
