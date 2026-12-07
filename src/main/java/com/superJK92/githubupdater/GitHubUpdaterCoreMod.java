@@ -15,8 +15,12 @@ import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.Point;
 import java.awt.RenderingHints;
+import java.awt.SecondaryLoop;
+import java.awt.Toolkit;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.awt.geom.RoundRectangle2D;
 import java.io.File;
 import java.io.IOException;
@@ -44,7 +48,6 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
-import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.WindowConstants;
 import javax.swing.plaf.basic.BasicProgressBarUI;
@@ -79,8 +82,18 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
     private static final int DL_CHANGED = 2;
 
     private static volatile ProgressUI UI;
+    private static volatile boolean STARTED;
 
-    static {
+    // Run from injectData(), NOT a static initializer. Doing GUI work on the Swing
+    // event thread while THIS class is still being initialized deadlocks: the event
+    // thread blocks trying to read this class's static fields (the palette colours)
+    // until init finishes, while init is blocked waiting on the event thread. By the
+    // time FML calls injectData, the class is fully initialized, so it's safe.
+    private static synchronized void init() {
+        if (STARTED) {
+            return;
+        }
+        STARTED = true;
         try {
             LOGGER.info("==================== GitHubUpdater ====================");
             LOGGER.info("[GitHubUpdater] Checking for custom mod updates from GitHub...");
@@ -91,70 +104,108 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
 
             File modsDir = new File(MODS_DIR);
             modsDir.mkdirs();
-            File marker = new File(modsDir, RESTART_MARKER);
-            boolean justRestarted = marker.exists();
+            final File marker = new File(modsDir, RESTART_MARKER);
+            final boolean justRestarted = marker.exists();
             if (justRestarted) {
                 marker.delete();
                 LOGGER.info("[GitHubUpdater] Resumed after an updater restart.");
             }
 
-            UI = ProgressUI.createOrNull(modsDir);
-
-            int downloaded = 0, changed = 0, failed = 0, skipped = 0;
-            for (int i = 0; i < GITHUB_MODS.length; i++) {
-                String[] entry = GITHUB_MODS[i];
-                if (entry == null || entry.length == 0) {
-                    LOGGER.error("[GitHubUpdater] Entry #{} is empty - skipping.", i);
-                    skipped++;
-                    continue;
+            if (GraphicsEnvironment.isHeadless()) {
+                // No display (dedicated server): just run the work, no window, no prompt.
+                if (runUpdate(marker, justRestarted)) {
+                    restart(marker);
                 }
-                String remote = entry[0];
-                if (remote == null || remote.trim().isEmpty()) {
-                    LOGGER.error("[GitHubUpdater] Entry #{} has a blank remote filename - skipping.", i);
-                    skipped++;
-                    continue;
-                }
-                String local;
-                if (entry.length >= 2 && entry[1] != null && !entry[1].trim().isEmpty()) {
-                    local = entry[1];
-                } else {
-                    local = remote;
-                    LOGGER.warn("[GitHubUpdater] Entry #{} ('{}') has no local name - defaulting to the remote filename.", i, remote);
-                }
-
-                if (UI != null) {
-                    UI.startFile(remote, i + 1, GITHUB_MODS.length);
-                }
-                switch (downloadMod(remote, local)) {
-                    case DL_CHANGED:   downloaded++; changed++; break;
-                    case DL_UNCHANGED: downloaded++;            break;
-                    default:           failed++;                break;
-                }
+                return;
             }
 
-            LOGGER.info("[GitHubUpdater] Finished: {} ok ({} new/updated), {} failed, {} skipped (of {} configured).",
-                downloaded, changed, failed, skipped, GITHUB_MODS.length);
-            LOGGER.info("=======================================================");
+            // Build the window, run the downloads + prompt on a worker thread, and keep
+            // the window alive and pumping via a SecondaryLoop (the same way Cleanroom
+            // Relauncher shows its GUI this early in boot). The worker closes the window
+            // when it's done, which ends the loop and returns control here.
+            UI = new ProgressUI(modsDir);
+            UI.build();
 
-            if (UI != null) {
-                UI.finished(changed);
-            }
+            final AtomicBoolean restartWanted = new AtomicBoolean(false);
+            Thread worker = new Thread(() -> {
+                try {
+                    restartWanted.set(runUpdate(marker, justRestarted));
+                } catch (Throwable t) {
+                    LOGGER.error("[GitHubUpdater] Update worker failed.", t);
+                } finally {
+                    if (UI != null) {
+                        UI.closeWindow();
+                    }
+                }
+            }, "GitHubUpdater-Worker");
+            worker.setDaemon(false);
+            worker.start();
 
-            if (changed > 0 && OFFER_RESTART_ON_CHANGE && !justRestarted) {
-                offerRestart(changed, marker);
-            } else if (changed > 0 && justRestarted) {
-                LOGGER.warn("[GitHubUpdater] {} mod(s) still changed right after a restart - not restarting again to avoid a loop.", changed);
-            }
+            UI.waitUntilClosed(); // blocks this thread; the event thread pumps the window
 
-            if (UI != null) {
-                UI.dispose();
+            if (restartWanted.get()) {
+                restart(marker);
             }
         } catch (Throwable t) {
             LOGGER.error("[GitHubUpdater] Unexpected error during update check - continuing load without updating.", t);
             if (UI != null) {
-                UI.dispose();
+                UI.closeWindow();
             }
         }
+    }
+
+    /** Downloads every configured mod and returns true if the user chose to restart. */
+    private static boolean runUpdate(File marker, boolean justRestarted) {
+        int downloaded = 0, changed = 0, failed = 0, skipped = 0;
+        for (int i = 0; i < GITHUB_MODS.length; i++) {
+            String[] entry = GITHUB_MODS[i];
+            if (entry == null || entry.length == 0) {
+                LOGGER.error("[GitHubUpdater] Entry #{} is empty - skipping.", i);
+                skipped++;
+                continue;
+            }
+            String remote = entry[0];
+            if (remote == null || remote.trim().isEmpty()) {
+                LOGGER.error("[GitHubUpdater] Entry #{} has a blank remote filename - skipping.", i);
+                skipped++;
+                continue;
+            }
+            String local = (entry.length >= 2 && entry[1] != null && !entry[1].trim().isEmpty()) ? entry[1] : remote;
+
+            if (UI != null) {
+                UI.startFile(remote, i + 1, GITHUB_MODS.length);
+            }
+            switch (downloadMod(remote, local)) {
+                case DL_CHANGED:   downloaded++; changed++; break;
+                case DL_UNCHANGED: downloaded++;            break;
+                default:           failed++;                break;
+            }
+        }
+
+        LOGGER.info("[GitHubUpdater] Finished: {} ok ({} new/updated), {} failed, {} skipped (of {} configured).",
+            downloaded, changed, failed, skipped, GITHUB_MODS.length);
+        LOGGER.info("=======================================================");
+
+        if (UI != null) {
+            UI.finished(changed);
+        }
+
+        if (changed > 0 && OFFER_RESTART_ON_CHANGE && !justRestarted) {
+            if (UI != null) {
+                return UI.askRestart(changed);
+            }
+            LOGGER.warn("[GitHubUpdater] {} mod(s) added/updated but no GUI - please restart for them to load.", changed);
+            return false;
+        }
+
+        if (changed > 0 && justRestarted) {
+            LOGGER.warn("[GitHubUpdater] {} mod(s) still changed right after a restart - not restarting again.", changed);
+        }
+        // Let the "up to date / done" state stay on screen briefly before the window closes.
+        if (UI != null) {
+            try { Thread.sleep(900); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }
+        return false;
     }
 
     private static int downloadMod(String remoteFileName, String localPath) {
@@ -254,22 +305,6 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
         return sb.toString();
     }
 
-    private static void offerRestart(int changedCount, File marker) {
-        try {
-            if (UI == null) {
-                LOGGER.warn("[GitHubUpdater] {} mod(s) were added/updated but no GUI is available - please restart for them to load.", changedCount);
-                return;
-            }
-            if (UI.askRestart(changedCount)) {
-                restart(marker);
-            } else {
-                LOGGER.warn("[GitHubUpdater] User declined restart; updated mods will load on the next launch.");
-            }
-        } catch (Throwable t) {
-            LOGGER.error("[GitHubUpdater] Could not show the restart prompt; updated mods will load on the next launch.", t);
-        }
-    }
-
     private static void restart(File marker) {
         try {
             List<String> command = buildRelaunchCommand();
@@ -290,10 +325,6 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
                     LOGGER.info("[GitHubUpdater]   {}", arg);
                     redactNext = "--accessToken".equals(arg);
                 }
-            }
-
-            if (UI != null) {
-                UI.dispose();
             }
 
             Process child = new ProcessBuilder(command).inheritIO().start();
@@ -333,7 +364,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
         } else {
             String rest = sunCommand.length() > mainClass.length() ? sunCommand.substring(mainClass.length()).trim() : "";
             if (!rest.isEmpty()) {
-                LOGGER.warn("[GitHubUpdater] LaunchWrapper arg map unavailable; splitting sun.java.command (paths with spaces may be mangled).");
+                LOGGER.warn("[GitHubUpdater] LaunchWrapper arg map unavailable; splitting sun.java.command (spaces may be mangled).");
                 command.addAll(Arrays.asList(rest.split("\\s+")));
             }
         }
@@ -385,25 +416,23 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
     }
 
     // =====================================================================
-    // Theme palette (Cleanroom Relauncher colours) + progress/prompt window.
+    // Theme palette (Cleanroom Relauncher colours).
     // =====================================================================
-
-    /** Teal accent, shared by both themes. */
     static final Color PRIMARY = new Color(32, 184, 176);
     static Color BG, SURFACE, CONTROL, CONTROL_HOVER, TEXT, MUTED, PRIMARY_HOVER, BORDER, FOCUS;
     static boolean darkTheme = true;
 
     static void setPalette(boolean dark) {
         darkTheme = dark;
-        BG            = dark ? new Color(11, 17, 24)   : new Color(243, 247, 250);
-        SURFACE       = dark ? new Color(18, 28, 38)   : Color.WHITE;
-        CONTROL       = dark ? new Color(24, 37, 49)   : new Color(248, 250, 252);
-        CONTROL_HOVER = dark ? new Color(31, 48, 62)   : new Color(229, 242, 243);
+        BG            = dark ? new Color(11, 17, 24)    : new Color(243, 247, 250);
+        SURFACE       = dark ? new Color(18, 28, 38)    : Color.WHITE;
+        CONTROL       = dark ? new Color(24, 37, 49)    : new Color(248, 250, 252);
+        CONTROL_HOVER = dark ? new Color(31, 48, 62)    : new Color(229, 242, 243);
         TEXT          = dark ? new Color(238, 245, 247) : new Color(24, 35, 46);
         MUTED         = dark ? new Color(145, 164, 178) : new Color(92, 111, 126);
-        PRIMARY_HOVER = dark ? new Color(44, 203, 194) : new Color(22, 154, 148);
-        BORDER        = dark ? new Color(41, 58, 72)   : new Color(204, 217, 227);
-        FOCUS         = dark ? new Color(71, 220, 211) : new Color(22, 143, 138);
+        PRIMARY_HOVER = dark ? new Color(44, 203, 194)  : new Color(22, 154, 148);
+        BORDER        = dark ? new Color(41, 58, 72)    : new Color(204, 217, 227);
+        FOCUS         = dark ? new Color(71, 220, 211)  : new Color(22, 143, 138);
     }
 
     /** Flat, rounded button in the Relauncher style: teal primary or neutral secondary. */
@@ -441,27 +470,52 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
         }
     }
 
+    // =====================================================================
+    // Progress / restart window. Built and pumped on the Swing event thread
+    // via a SecondaryLoop so it stays responsive during early boot.
+    // =====================================================================
     private static final class ProgressUI {
         private final File modsDir;
-        private final JFrame frame;
-        private final JPanel root;
-        private final JLabel titleLabel;
-        private final FlatButton themeToggle;
-        private final JLabel statusLabel;
-        private final JLabel fileLabel;
-        private final JProgressBar bar;
-        private final JPanel south;
+        private JFrame frame;
+        private JPanel root;
+        private JLabel titleLabel;
+        private FlatButton themeToggle;
+        private JLabel statusLabel;
+        private JLabel fileLabel;
+        private JProgressBar bar;
+        private JPanel south;
+        private SecondaryLoop loop;
+        private volatile boolean closed;
         private final Point dragOffset = new Point();
 
         private ProgressUI(File modsDir) {
             this.modsDir = modsDir;
             setPalette(readThemePref(modsDir));
+        }
 
+        private static void runOnEdt(Runnable r) {
+            if (SwingUtilities.isEventDispatchThread()) {
+                r.run();
+                return;
+            }
+            try {
+                SwingUtilities.invokeAndWait(r);
+            } catch (Throwable t) {
+                LOGGER.warn("[GitHubUpdater] UI task failed: {}", t.toString());
+            }
+        }
+
+        /** Creates and shows the window on the event thread (does not block). */
+        void build() {
+            runOnEdt(this::buildUI);
+        }
+
+        private void buildUI() {
             frame = new JFrame("GitHub Updater");
             frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
             frame.setUndecorated(true);
             frame.setAlwaysOnTop(true);
-            frame.setBackground(new Color(0, 0, 0, 0)); // transparent so rounded corners show
+            try { frame.setBackground(new Color(0, 0, 0, 0)); } catch (Throwable ignored) { }
 
             root = new JPanel(new BorderLayout(0, 14)) {
                 @Override
@@ -479,7 +533,6 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
             root.setOpaque(false);
             root.setBorder(BorderFactory.createEmptyBorder(16, 18, 16, 18));
 
-            // Header: title + theme toggle. Dragging the header moves the window.
             JPanel header = new JPanel(new BorderLayout());
             header.setOpaque(false);
             titleLabel = new JLabel("GitHub Updater");
@@ -500,7 +553,6 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
             titleLabel.addMouseListener(dragger);
             titleLabel.addMouseMotionListener(dragger);
 
-            // Center: status + current file + progress bar.
             JPanel center = new JPanel();
             center.setOpaque(false);
             center.setLayout(new BoxLayout(center, BoxLayout.Y_AXIS));
@@ -542,16 +594,34 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
             frame.toFront();
         }
 
-        static ProgressUI createOrNull(File modsDir) {
-            try {
-                if (GraphicsEnvironment.isHeadless()) {
-                    return null;
+        /** Blocks the caller while the event thread pumps the window, until closeWindow(). */
+        void waitUntilClosed() {
+            runOnEdt(() -> {
+                if (closed || frame == null || !frame.isDisplayable()) {
+                    return;
                 }
-                return new ProgressUI(modsDir);
-            } catch (Throwable t) {
-                LOGGER.warn("[GitHubUpdater] Could not open progress window: {}", t.toString());
-                return null;
-            }
+                loop = Toolkit.getDefaultToolkit().getSystemEventQueue().createSecondaryLoop();
+                frame.addWindowListener(new WindowAdapter() {
+                    @Override public void windowClosed(WindowEvent e) {
+                        SecondaryLoop l = loop;
+                        if (l != null) {
+                            l.exit();
+                        }
+                    }
+                });
+                if (frame.isDisplayable()) {
+                    loop.enter();
+                }
+            });
+        }
+
+        void closeWindow() {
+            SwingUtilities.invokeLater(() -> {
+                closed = true;
+                if (frame != null) {
+                    frame.dispose();
+                }
+            });
         }
 
         private String toggleLabel() {
@@ -566,7 +636,6 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
             frame.repaint();
         }
 
-        /** Re-applies the current palette to every component (labels, bar, backgrounds). */
         private void applyTheme() {
             titleLabel.setForeground(TEXT);
             statusLabel.setForeground(MUTED);
@@ -579,11 +648,16 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
         }
 
         private void reshape() {
-            frame.setShape(new RoundRectangle2D.Double(0, 0, frame.getWidth(), frame.getHeight(), 18, 18));
+            try {
+                frame.setShape(new RoundRectangle2D.Double(0, 0, frame.getWidth(), frame.getHeight(), 18, 18));
+            } catch (Throwable ignored) {
+                // Rounded shape unsupported here - leave the window square.
+            }
         }
 
         void startFile(String name, int index, int count) {
             SwingUtilities.invokeLater(() -> {
+                if (frame == null) { return; }
                 statusLabel.setText("Updating custom mods (" + index + " of " + count + ")");
                 fileLabel.setText("Downloading: " + name);
                 bar.setIndeterminate(false);
@@ -594,6 +668,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
 
         void updateProgress(long read, long total) {
             SwingUtilities.invokeLater(() -> {
+                if (frame == null) { return; }
                 if (total > 0) {
                     int pct = (int) Math.min(100, read * 100L / total);
                     bar.setIndeterminate(false);
@@ -608,6 +683,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
 
         void finished(int changed) {
             SwingUtilities.invokeLater(() -> {
+                if (frame == null) { return; }
                 statusLabel.setText("Update check complete");
                 fileLabel.setText(changed > 0
                     ? (changed + " mod(s) downloaded or updated.")
@@ -618,30 +694,40 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
             });
         }
 
+        /** Shows the Not now / Restart now buttons and blocks until the user chooses. */
         boolean askRestart(int changedCount) {
             final CountDownLatch latch = new CountDownLatch(1);
             final AtomicBoolean yes = new AtomicBoolean(false);
             SwingUtilities.invokeLater(() -> {
-                statusLabel.setText("Updates downloaded");
-                fileLabel.setText("<html>" + changedCount + " mod(s) were downloaded or updated.<br>"
-                    + "They will only load after the game restarts.</html>");
-                bar.setVisible(false);
+                try {
+                    if (frame == null) {
+                        latch.countDown();
+                        return;
+                    }
+                    statusLabel.setText("Updates downloaded");
+                    fileLabel.setText("<html>" + changedCount + " mod(s) were downloaded or updated.<br>"
+                        + "They will only load after the game restarts.</html>");
+                    bar.setVisible(false);
 
-                FlatButton later = new FlatButton("Not now", false);
-                FlatButton restartBtn = new FlatButton("Restart now", true);
-                later.addActionListener(e -> { yes.set(false); latch.countDown(); });
-                restartBtn.addActionListener(e -> { yes.set(true); latch.countDown(); });
+                    FlatButton later = new FlatButton("Not now", false);
+                    FlatButton restartBtn = new FlatButton("Restart now", true);
+                    later.addActionListener(e -> { yes.set(false); latch.countDown(); });
+                    restartBtn.addActionListener(e -> { yes.set(true); latch.countDown(); });
 
-                south.removeAll();
-                south.add(later);
-                south.add(restartBtn);
-                frame.getRootPane().setDefaultButton(restartBtn);
-                frame.pack();
-                frame.setMinimumSize(new Dimension(460, frame.getHeight()));
-                reshape();
-                frame.setLocationRelativeTo(null);
-                frame.toFront();
-                restartBtn.requestFocusInWindow();
+                    south.removeAll();
+                    south.add(later);
+                    south.add(restartBtn);
+                    frame.getRootPane().setDefaultButton(restartBtn);
+                    frame.pack();
+                    frame.setMinimumSize(new Dimension(460, frame.getHeight()));
+                    reshape();
+                    frame.setLocationRelativeTo(null);
+                    frame.toFront();
+                    restartBtn.requestFocusInWindow();
+                } catch (Throwable t) {
+                    LOGGER.error("[GitHubUpdater] Failed to build restart prompt.", t);
+                    latch.countDown();
+                }
             });
             try {
                 if (!latch.await(15, TimeUnit.MINUTES)) {
@@ -653,10 +739,6 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
             return yes.get();
         }
 
-        void dispose() {
-            SwingUtilities.invokeLater(frame::dispose);
-        }
-
         private static boolean readThemePref(File modsDir) {
             try {
                 File f = new File(modsDir, THEME_PREF);
@@ -665,7 +747,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
                     return !"light".equalsIgnoreCase(v);
                 }
             } catch (Throwable ignored) { }
-            return true; // default: dark
+            return true;
         }
 
         private static void writeThemePref(File modsDir, boolean dark) {
@@ -700,7 +782,9 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
     public String getSetupClass() { return null; }
 
     @Override
-    public void injectData(Map<String, Object> data) {}
+    public void injectData(Map<String, Object> data) {
+        init();
+    }
 
     @Override
     public String getAccessTransformerClass() { return null; }
