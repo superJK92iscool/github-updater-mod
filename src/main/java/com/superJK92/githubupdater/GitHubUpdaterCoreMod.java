@@ -61,7 +61,7 @@ public class GitHubUpdaterCoreMod implements IFMLLoadingPlugin {
         {"JEIFishingLoot-1.0.0.jar", "JEIFishingLoot-1.0.0.jar"},
         {"Sync-1.12.2-cleanroom.jar", "Sync-1.12.2-cleanroom.jar"},
         {"TinkerSkyblock-1.12.2.jar", "TinkerSkyblock-1.12.2.jar"},
-        {"extrautils2-1.12.2.jar", "extrautils2-1.12.2.jar"},
+        {"euopforall-1.0.jar", "euopforall-1.0.jar"},
         {"packcompanion.jar", "packcompanion.jar"},
         {"pebbledrop.jar", "pebbledrop.jar"},
         {"skyspawnfix.jar", "skyspawnfix.jar"},
